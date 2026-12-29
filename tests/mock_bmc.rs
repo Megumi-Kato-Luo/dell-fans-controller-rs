@@ -419,13 +419,6 @@ fn checksum(bytes: &[u8]) -> u8 {
     (!sum).wrapping_add(1)
 }
 
-fn reverse_16(input: &[u8]) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&input[..16]);
-    out.reverse();
-    out
-}
-
 fn kuid_from_password(password: &str) -> Vec<u8> {
     let mut key = password.as_bytes().to_vec();
     key.truncate(20);
@@ -565,7 +558,7 @@ fn handle_rakp1(
         return build_rmcp_plain(0x13, &response);
     }
 
-    session.console_rand = reverse_16(&payload[8..24]);
+    session.console_rand.copy_from_slice(&payload[8..24]);
     session.role = payload[24];
     session.username = payload[28..28 + ulen_usize].to_vec();
     session.bmc_rand = [
@@ -616,12 +609,8 @@ fn handle_rakp1(
     let mut response = vec![0u8; 40 + digest_len];
     response[1] = 0;
     response[4..8].copy_from_slice(&session.console_id.to_le_bytes());
-    let mut wire_rand = session.bmc_rand;
-    wire_rand.reverse();
-    response[8..24].copy_from_slice(&wire_rand);
-    let mut wire_guid = session.guid;
-    wire_guid.reverse();
-    response[24..40].copy_from_slice(&wire_guid);
+    response[8..24].copy_from_slice(&session.bmc_rand);
+    response[24..40].copy_from_slice(&session.guid);
     response[40..40 + digest_len].copy_from_slice(&key_exchange[..digest_len]);
     build_rmcp_plain(0x13, &response)
 }
@@ -1018,6 +1007,7 @@ fn sensors_are_decoded_filtered_and_formatted() {
             "Voltage 12V",
             "Current PS1",
             "CPU Temp",
+            "Board Fan1",
             "Temp Discrete"
         ]
     );
@@ -1067,17 +1057,18 @@ fn sensors_are_decoded_filtered_and_formatted() {
     assert_eq!(unavailable.upper_non_critical, "na");
     assert_eq!(unavailable.upper_critical, "na");
 
-    let discrete = &sensors[5];
+    // The original app filters the whole ipmitool line, so fan rows whose name
+    // has no keyword are kept because their unit is RPM.
+    let board_fan = &sensors[5];
+    assert_eq!(board_fan.unit, "RPM");
+    assert_eq!(board_fan.reading, "50.000");
+
+    let discrete = &sensors[6];
     assert_eq!(discrete.reading, "0x00");
     assert_eq!(discrete.unit, "discrete");
     assert_eq!(discrete.status, "ok");
     assert_eq!(discrete.lower_critical, "na");
     assert_eq!(discrete.upper_critical, "na");
-
-    assert!(
-        !names.contains(&"Board Fan1"),
-        "sensors without Temp/RPM/Voltage/Current in the name must be filtered out"
-    );
 }
 
 fn web_config(mock: &MockBmc, lang: Lang) -> ResolvedConfig {
@@ -1350,12 +1341,16 @@ async fn web_ui_serves_assets_and_enforces_host_origin_checks() {
     assert_eq!(response.status(), StatusCode::OK);
     let json = body_json(response).await;
     let sensors = json["sensors"].as_array().unwrap();
-    assert_eq!(sensors.len(), 6);
+    assert_eq!(sensors.len(), 7);
     assert_eq!(sensors[0]["name"], "Temp Inlet");
     assert_eq!(sensors[0]["reading"], "24.000");
     assert_eq!(sensors[0]["lower_critical"], "5.000");
     assert_eq!(sensors[2]["status"], "cr");
     assert_eq!(sensors[4]["reading"], "na");
+    // Fan rows are kept because their unit is RPM even when the name has no
+    // filter keyword (the original app filtered the whole ipmitool line).
+    assert_eq!(sensors[5]["name"], "Board Fan1");
+    assert_eq!(sensors[5]["unit"], "RPM");
     let sdr_reads_after_first = mock
         .lock()
         .commands
@@ -1372,7 +1367,7 @@ async fn web_ui_serves_assets_and_enforces_host_origin_checks() {
         .expect("GET /api/sensors cached");
     assert_eq!(response.status(), StatusCode::OK);
     let json = body_json(response).await;
-    assert_eq!(json["sensors"].as_array().unwrap().len(), 6);
+    assert_eq!(json["sensors"].as_array().unwrap().len(), 7);
     let sdr_reads_after_second = mock
         .lock()
         .commands
@@ -1406,5 +1401,5 @@ async fn web_ui_sensor_refresh_works_with_suite17() {
         .expect("GET sensors");
     assert_eq!(response.status(), StatusCode::OK);
     let json = body_json(response).await;
-    assert_eq!(json["sensors"].as_array().unwrap().len(), 6);
+    assert_eq!(json["sensors"].as_array().unwrap().len(), 7);
 }

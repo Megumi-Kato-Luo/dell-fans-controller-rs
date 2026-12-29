@@ -26,7 +26,7 @@
   - 单路风扇调速：每次先关闭自动再 `0x30 0x30 0x02 0x0N 0xNN`（N=0..5）
   - 恢复自动模式：`0x30 0x30 0x01 0x01`
   - 5 个原版预设（对每路风扇逐路执行“关闭自动 + 单路设置”，与原版一致，不是 `0xff` 全组命令）
-  - 传感器 8 列表格（名称 / 读数 / 单位 / 状态 / Fault下限 / 警告下限 / 警告上限 / Fault上限），只读名称中包含 `Temp`、`RPM`、`Voltage`、`Current` 的传感器（区分大小写，与原版 `Contains` 一致），读数与阈值保留 3 位小数，`ok`/`nc`/`cr`/`nr`/`na` 状态缩写
+  - 传感器 8 列表格（名称 / 读数 / 单位 / 状态 / Fault下限 / 警告下限 / 警告上限 / Fault上限），保留名称或单位中包含 `Temp`、`RPM`、`Voltage`、`Current` 的传感器（区分大小写，对应原版对整行 `ipmitool sensor` 输出的 `Contains` 过滤，因此 `Fan1 … RPM` 之类也会保留），读数与阈值保留 3 位小数，`ok`/`nc`/`cr`/`nr`/`na` 状态缩写
   - 手动刷新传感器（不做后台自动轮询）
   - 打开 iDRAC 网页（`http://<host>/`；Linux 无图形环境时打印 URL）
 - **双语界面**：中文 / English，默认跟随系统或浏览器语言，可随时切换。
@@ -301,7 +301,7 @@ Supported platforms: Windows (x64 / arm64) and Linux (x64 / arm64, musl static).
   - One fan: disable auto first, then `0x30 0x30 0x02 0x0N 0xNN` (N = 0..5)
   - Restore auto: `0x30 0x30 0x01 0x01`
   - Five original presets (applied per fan as "disable auto + single-fan set", exactly like the original — not the `0xff` all-fans command)
-  - 8-column sensor table (Sensor / Reading / Unit / Status / Fault Low / Warn Low / Warn High / Fault High). Only sensors whose names contain `Temp`, `RPM`, `Voltage` or `Current` (case-sensitive, matching the original `Contains` filter) are shown; readings and thresholds use 3 decimals; status codes are `ok` / `nc` / `cr` / `nr` / `na`
+  - 8-column sensor table (Sensor / Reading / Unit / Status / Fault Low / Warn Low / Warn High / Fault High). Sensors whose name or unit contains `Temp`, `RPM`, `Voltage` or `Current` (case-sensitive, matching the original `Contains` filter over each whole `ipmitool sensor` line, so rows like `Fan1 … RPM` are kept) are shown; readings and thresholds use 3 decimals; status codes are `ok` / `nc` / `cr` / `nr` / `na`
   - Manual sensor refresh (no background polling by design)
   - Open the iDRAC web console (`http://<host>/`; on Linux without a graphical session the URL is printed instead)
 - **Bilingual UI**: Chinese / English, following the system or browser language by default and switchable at any time.

@@ -343,9 +343,9 @@ impl IpmiSession {
         let mut payload = vec![0u8; 28 + self.username.len()];
         payload[0] = 0x00;
         payload[4..8].copy_from_slice(&self.bmc_id.to_le_bytes());
-        let mut reversed_rm = self.console_rand;
-        reversed_rm.reverse();
-        payload[8..24].copy_from_slice(&reversed_rm);
+        // The RMCP+ handshake exchanges random numbers and the BMC GUID as
+        // raw byte strings. They are used verbatim in the RAKP HMAC inputs.
+        payload[8..24].copy_from_slice(&self.console_rand);
         payload[24] = self.role;
         payload[27] = ulen;
         payload[28..].copy_from_slice(&self.username);
@@ -377,14 +377,8 @@ impl IpmiSession {
             ));
         }
 
-        let mut bmc_rand = [0u8; 16];
-        bmc_rand.copy_from_slice(&body[8..24]);
-        bmc_rand.reverse();
-        let mut guid = [0u8; 16];
-        guid.copy_from_slice(&body[24..40]);
-        guid.reverse();
-        self.bmc_rand = bmc_rand;
-        self.guid = guid;
+        self.bmc_rand.copy_from_slice(&body[8..24]);
+        self.guid.copy_from_slice(&body[24..40]);
 
         let mut input = Vec::with_capacity(58 + self.username.len());
         input.extend_from_slice(&self.console_id.to_le_bytes());
@@ -663,7 +657,8 @@ impl IpmiSession {
 
         let plain =
             decrypt_payload(&self.k2, &packet[16..payload_end]).map_err(DecfanError::Protocol)?;
-        if plain.len() < 7 {
+        // Header + completion code + trailing IPMI message checksum.
+        if plain.len() < 8 {
             return Err(DecfanError::Protocol(
                 "IPMI response is too short".to_string(),
             ));
@@ -682,7 +677,9 @@ impl IpmiSession {
         }
         Ok(IpmiReply {
             ccode: plain[6],
-            data: plain[7..].to_vec(),
+            // Strip the trailing IPMI message checksum; it is not part of the
+            // command response data.
+            data: plain[7..plain.len() - 1].to_vec(),
         })
     }
 

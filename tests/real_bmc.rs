@@ -106,7 +106,10 @@ fn real_bmc_write_cycle() {
     println!("  applied {percent}%");
     std::thread::sleep(Duration::from_secs(3));
     let sensors = bmc::fetch_sensors(&client).expect("sensor read failed");
-    for sensor in sensors.iter().filter(|sensor| sensor.name.contains("RPM")) {
+    for sensor in sensors
+        .iter()
+        .filter(|sensor| sensor.unit == "RPM" || sensor.name.contains("RPM"))
+    {
         println!("  {} = {} {}", sensor.name, sensor.reading, sensor.unit);
     }
 
@@ -115,7 +118,10 @@ fn real_bmc_write_cycle() {
     println!("  Fan_{} (index {fan}) = {percent}%", u16::from(fan) + 1);
     std::thread::sleep(Duration::from_secs(2));
     let sensors = bmc::fetch_sensors(&client).expect("sensor read failed");
-    for sensor in sensors.iter().filter(|sensor| sensor.name.contains("RPM")) {
+    for sensor in sensors
+        .iter()
+        .filter(|sensor| sensor.unit == "RPM" || sensor.name.contains("RPM"))
+    {
         println!("  {} = {} {}", sensor.name, sensor.reading, sensor.unit);
     }
 

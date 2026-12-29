@@ -305,10 +305,10 @@ pub fn read_sensor_descriptors(session: &mut IpmiSession) -> Result<Vec<SensorDe
             RECORD_TYPE_FULL_SENSOR | RECORD_TYPE_COMPACT_SENSOR
         ) {
             let body = read_sdr_body(session, &mut reservation, record_id, body_len)?;
-            if let Some(descriptor) = parse_sensor_record(record_type, &body) {
-                if is_wanted_sensor(&descriptor.name) {
-                    descriptors.push(descriptor);
-                }
+            if let Some(descriptor) = parse_sensor_record(record_type, &body)
+                && is_wanted_sensor(&descriptor.name, &descriptor.unit_string())
+            {
+                descriptors.push(descriptor);
             }
         }
         next_id = next_record;
@@ -337,11 +337,14 @@ pub fn read_sensors(session: &mut IpmiSession) -> Result<Vec<SensorReading>> {
     Ok(read_sensor_values(session, &descriptors))
 }
 
-fn is_wanted_sensor(name: &str) -> bool {
-    name.contains("Temp")
-        || name.contains("RPM")
-        || name.contains("Voltage")
-        || name.contains("Current")
+fn is_wanted_sensor(name: &str, unit: &str) -> bool {
+    // The original application filters the pipe-delimited `ipmitool sensor`
+    // output line, which includes both the sensor name and its unit. Matching
+    // the unit keeps fan rows such as `Fan1 | ... | RPM | ...` visible even
+    // when the name itself does not contain `RPM`.
+    ["Temp", "RPM", "Voltage", "Current"]
+        .iter()
+        .any(|keyword| name.contains(keyword) || unit.contains(keyword))
 }
 
 fn read_one_sensor(session: &mut IpmiSession, descriptor: &SensorDescriptor) -> SensorReading {
@@ -577,10 +580,13 @@ fn parse_sensor_record(record_type: u8, body: &[u8]) -> Option<SensorDescriptor>
 
     let (name, full) = match record_type {
         RECORD_TYPE_FULL_SENSOR => {
-            if body.len() < 59 {
+            // Only the fixed fields are required; the ID string is variable
+            // length and the record ends right after the last name byte.
+            if body.len() < 43 {
                 return None;
             }
-            let name = extract_name(body[42], &body[43..59]);
+            let name_end = body.len().min(59);
+            let name = extract_name(body[42], &body[43..name_end]);
             let unit = body[15];
             let analog_format = (unit >> 6) & 0x03;
             let pct = unit & 0x01 != 0;
@@ -621,10 +627,12 @@ fn parse_sensor_record(record_type: u8, body: &[u8]) -> Option<SensorDescriptor>
             )
         }
         RECORD_TYPE_COMPACT_SENSOR => {
-            if body.len() < 43 {
+            // Same as full records: the ID string may end the record early.
+            if body.len() < 27 {
                 return None;
             }
-            (extract_name(body[26], &body[27..43]), None)
+            let name_end = body.len().min(43);
+            (extract_name(body[26], &body[27..name_end]), None)
         }
         _ => return None,
     };
@@ -736,6 +744,37 @@ mod tests {
         assert_eq!(descriptor.sensor_num, 0x22);
         assert!(!descriptor.is_threshold());
         assert_eq!(descriptor.unit_string(), "discrete");
+    }
+
+    #[test]
+    fn accepts_records_truncated_after_the_id_string() {
+        // Real iDRAC records end right after the last name byte instead of
+        // padding the ID string to 16 bytes.
+        let full = full_temp_record("Fan1", 120, 0, 0, 0);
+        let full = &full[..47];
+        let descriptor = parse_sensor_record(RECORD_TYPE_FULL_SENSOR, full).unwrap();
+        assert_eq!(descriptor.name, "Fan1");
+        assert_eq!(descriptor.sensor_num, 0x01);
+        assert!(descriptor.is_threshold());
+
+        let mut compact = vec![0u8; 30];
+        compact[2] = 0x72;
+        compact[8] = 0x6f;
+        compact[26] = 3;
+        compact[27..30].copy_from_slice(b"SEL");
+        let descriptor = parse_sensor_record(RECORD_TYPE_COMPACT_SENSOR, &compact).unwrap();
+        assert_eq!(descriptor.name, "SEL");
+        assert_eq!(descriptor.sensor_num, 0x72);
+    }
+
+    #[test]
+    fn filters_by_name_or_unit() {
+        assert!(is_wanted_sensor("Inlet Temp", "degrees C"));
+        assert!(is_wanted_sensor("Fan1", "RPM"));
+        assert!(is_wanted_sensor("Voltage 1", "Volts"));
+        assert!(is_wanted_sensor("Current 1", "Amps"));
+        assert!(!is_wanted_sensor("Fan1", "discrete"));
+        assert!(!is_wanted_sensor("Status", "unspecified"));
     }
 
     #[test]
