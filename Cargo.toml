@@ -1,0 +1,48 @@
+[package]
+name = "decfan"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Cross-platform Dell server fan controller using native IPMI over LAN (RMCP+)"
+repository = "https://github.com/Megumi-Kato-Luo/dell-fans-controller-rs"
+readme = "README.md"
+
+[[bin]]
+name = "decfan"
+path = "src/main.rs"
+
+[lib]
+name = "decfan"
+path = "src/lib.rs"
+
+[dependencies]
+aes = "0.8"
+axum = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+clap = { version = "4.5", features = ["derive"] }
+hmac = "0.12"
+rand = "0.8"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+sys-locale = "0.3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+toml = "0.8"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[lints.rust]
+unsafe_code = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

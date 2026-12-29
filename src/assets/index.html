@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>decfan</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">DF</span>
+      <div>
+        <h1>decfan</h1>
+        <p class="subtitle" data-i18n="subtitle">Dell server fan control over native IPMI</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="hostBadge" class="badge" title="BMC host">—</span>
+      <button id="openIdrac" class="btn ghost" type="button" data-i18n="openIdrac">Open iDRAC Web Console</button>
+      <button id="langToggle" class="btn ghost" type="button">中文</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="sensorsTitle">
+      <div class="card-head">
+        <div>
+          <h2 id="sensorsTitle" data-i18n="sensorsTitle">Sensors</h2>
+          <p class="hint" data-i18n="sensorsHint">Temperatures, fans, voltages and currents. Refresh manually with the button.</p>
+        </div>
+        <button id="refreshBtn" class="btn" type="button" data-i18n="refresh">Refresh Now</button>
+      </div>
+      <p id="sensorState" class="hint" role="status"></p>
+      <div class="table-wrap">
+        <table id="sensorTable">
+          <thead>
+            <tr>
+              <th data-i18n="colName">Sensor</th>
+              <th data-i18n="colReading">Reading</th>
+              <th data-i18n="colUnit">Unit</th>
+              <th data-i18n="colStatus">Status</th>
+              <th data-i18n="colFaultLow">Fault Low</th>
+              <th data-i18n="colWarnLow">Warn Low</th>
+              <th data-i18n="colWarnHigh">Warn High</th>
+              <th data-i18n="colFaultHigh">Fault High</th>
+            </tr>
+          </thead>
+          <tbody id="sensorBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-head">
+          <h2 data-i18n="allTitle">All Fans Speed (%)</h2>
+        </div>
+        <p class="hint" data-i18n="allHint">Sends the original all-fans command and disables automatic mode first.</p>
+        <div class="slider-row">
+          <input id="allSpeed" type="range" min="10" max="100" step="1" value="30" aria-label="All fans speed">
+          <output id="allSpeedOut" class="speed-output" for="allSpeed">30%</output>
+        </div>
+        <div class="range-scale"><span>10%</span><span>100%</span></div>
+        <button id="setAllBtn" class="btn primary" type="button" data-i18n="setAll">Set Fans Speed</button>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2 data-i18n="autoTitle">Automatic Mode</h2>
+        </div>
+        <p class="hint" data-i18n="autoHint">Let the BMC take over fan control again.</p>
+        <button id="resetAutoBtn" class="btn danger" type="button" data-i18n="resetAuto">Reset to Auto Mode</button>
+      </article>
+
+      <article class="card wide">
+        <div class="card-head">
+          <h2 data-i18n="presetsTitle">Fan Presets</h2>
+        </div>
+        <p class="hint" data-i18n="presetsHint">Same per-fan sequence as the original tool: each fan gets its own command.</p>
+        <div id="presetList" class="preset-list"></div>
+      </article>
+
+      <article class="card wide">
+        <div class="card-head">
+          <h2 data-i18n="perFanTitle">Per-Fan Speed (%)</h2>
+        </div>
+        <p class="hint" data-i18n="perFanHint">Fan_1 to Fan_6, each applied individually after disabling automatic mode.</p>
+        <div id="fanList" class="fan-list"></div>
+      </article>
+    </section>
+  </main>
+
+  <footer>
+    <span>decfan <span id="version"></span></span>
+    <span data-i18n="footer">Use at your own risk. Fan control commands are sent directly to the BMC over the LAN.</span>
+  </footer>
+
+  <div id="toast" class="toast" role="alert" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
