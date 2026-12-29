@@ -9,6 +9,8 @@ pub mod bmc;
 pub mod cli;
 pub mod config;
 pub mod error;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod i18n;
 pub mod ipmi;
 pub mod open;

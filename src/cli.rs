@@ -21,6 +21,7 @@ use crate::web;
     name = "decfan",
     version,
     about = "Control Dell server fans over the LAN using native IPMI (RMCP+)",
+    after_help = "Run without a command to open the desktop window.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -28,7 +29,7 @@ pub struct Cli {
     pub global: GlobalArgs,
 
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// Global options accepted before or after the subcommand.
@@ -65,6 +66,9 @@ impl GlobalArgs {
 /// Available commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the desktop window (default when no command is given)
+    Gui,
+
     /// Show temperature, fan, voltage and current sensors
     Sensors,
 
@@ -175,18 +179,33 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let overrides = cli.global.overrides();
     match cli.command {
-        Command::Sensors => cmd_sensors(&overrides),
-        Command::Set(args) => cmd_set(&overrides, &args),
-        Command::Reset => cmd_reset(&overrides),
-        Command::Preset(args) => cmd_preset(&overrides, &args),
-        Command::Open => cmd_open(&overrides),
-        Command::Config(args) => cmd_config(&overrides, &args),
-        Command::Web(args) => cmd_web(&overrides, &args),
-        Command::About => {
+        None | Some(Command::Gui) => cmd_gui(&overrides),
+        Some(Command::Sensors) => cmd_sensors(&overrides),
+        Some(Command::Set(args)) => cmd_set(&overrides, &args),
+        Some(Command::Reset) => cmd_reset(&overrides),
+        Some(Command::Preset(args)) => cmd_preset(&overrides, &args),
+        Some(Command::Open) => cmd_open(&overrides),
+        Some(Command::Config(args)) => cmd_config(&overrides, &args),
+        Some(Command::Web(args)) => cmd_web(&overrides, &args),
+        Some(Command::About) => {
             let lang = config::detect_lang(&overrides);
             print_about(lang);
             Ok(())
         }
+    }
+}
+
+fn cmd_gui(overrides: &Overrides) -> Result<()> {
+    #[cfg(feature = "gui")]
+    {
+        crate::gui::run(overrides)
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = overrides;
+        Err(DecfanError::Config(
+            "this build was compiled without desktop GUI support; rebuild with the default \"gui\" feature".to_string(),
+        ))
     }
 }
 
@@ -292,17 +311,17 @@ fn cmd_open(overrides: &Overrides) -> Result<()> {
 }
 
 fn cmd_web(overrides: &Overrides, args: &WebArgs) -> Result<()> {
-    let cfg = config::resolve(overrides, true)?;
+    let settings = config::Settings::load(overrides, 623)?;
     let addr = resolve_listen_addr(&args.listen)?;
     if !addr.ip().is_loopback() {
         eprintln!(
             "{}",
-            match cfg.lang {
+            match settings.lang() {
                 Lang::Zh => format!(
-                    "警告：Web 服务正在非回环地址 {addr} 上监听。任何能访问该端口的设备都可以控制服务器风扇转速。仅在可信网络中使用，并考虑配置防火墙。"
+                    "警告：Web 服务正在非回环地址 {addr} 上监听。任何能访问该端口的设备都可以控制服务器风扇转速并修改设置（包括输入 BMC 密码）。仅在可信网络中使用，并考虑配置防火墙。"
                 ),
                 Lang::En => format!(
-                    "Warning: the web UI is listening on non-loopback address {addr}. Anyone who can reach this port can change server fan speeds. Use only on a trusted network and consider a firewall."
+                    "Warning: the web UI is listening on non-loopback address {addr}. Anyone who can reach this port can change server fan speeds and edit settings (including entering the BMC password). Use only on a trusted network and consider a firewall."
                 ),
             }
         );
@@ -311,7 +330,12 @@ fn cmd_web(overrides: &Overrides, args: &WebArgs) -> Result<()> {
         .enable_all()
         .build()
         .map_err(|err| DecfanError::Config(format!("cannot start async runtime: {err}")))?;
-    runtime.block_on(web::serve(cfg, addr))
+    runtime.block_on(async move {
+        let std_listener = std::net::TcpListener::bind(addr)?;
+        std_listener.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(std_listener)?;
+        web::serve(settings, listener, false).await
+    })
 }
 
 fn resolve_listen_addr(value: &str) -> Result<SocketAddr> {

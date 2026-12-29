@@ -1,10 +1,10 @@
 [package]
 name = "decfan"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
-description = "Cross-platform Dell server fan controller using native IPMI over LAN (RMCP+)"
+description = "Cross-platform Dell server fan controller (desktop GUI, web UI and CLI) using native IPMI over LAN (RMCP+)"
 repository = "https://github.com/Megumi-Kato-Luo/dell-fans-controller-rs"
 readme = "README.md"
 
@@ -15,6 +15,12 @@ path = "src/main.rs"
 [lib]
 name = "decfan"
 path = "src/lib.rs"
+
+[features]
+default = ["gui"]
+# Desktop window (WebView) support. Disable for a CLI-only static build:
+# `cargo build --release --no-default-features`.
+gui = ["dep:tao", "dep:wry", "dep:windows-sys"]
 
 [dependencies]
 aes = "0.8"
@@ -29,9 +35,14 @@ serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 sys-locale = "0.3"
+tao = { version = "0.37.3", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 toml = "0.8"
+wry = { version = "0.57.4", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", optional = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

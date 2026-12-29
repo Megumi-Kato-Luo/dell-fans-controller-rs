@@ -1,4 +1,4 @@
-//! Embedded web UI server (`decfan web`).
+//! Embedded web UI server (`decfan web` and the desktop window).
 //!
 //! The UI is served from assets compiled into the binary, so no Node.js
 //! toolchain is needed. Only same-origin browser requests are accepted: the
@@ -21,10 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::bmc;
-use crate::config::ResolvedConfig;
+use crate::config::{ResolvedConfig, Settings, SettingsUpdate, SettingsView};
 use crate::error::{DecfanError, Result};
 use crate::i18n::{Lang, pick};
-use crate::open::idrac_url;
 use crate::preset::{PRESETS, find_preset};
 use crate::sdr::{self, SensorDescriptor, SensorReading};
 
@@ -37,9 +36,10 @@ const SDR_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
 struct AppState {
-    config: Arc<ResolvedConfig>,
+    settings: Arc<Mutex<Settings>>,
     ipmi_lock: Arc<Mutex<()>>,
     sdr_cache: Arc<Mutex<Option<CachedSdr>>>,
+    gui: bool,
 }
 
 struct CachedSdr {
@@ -47,15 +47,34 @@ struct CachedSdr {
     descriptors: Vec<SensorDescriptor>,
 }
 
-/// Start the web server and block until Ctrl+C.
+fn snapshot(state: &AppState) -> Settings {
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn clear_sdr_cache(state: &AppState) {
+    *state
+        .sdr_cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// Start the web server on an already bound listener and block until Ctrl+C.
+///
+/// `gui` marks requests as coming from the desktop window so the UI can open
+/// the iDRAC console in the system browser instead of a new webview.
 ///
 /// # Errors
-/// Returns an error if the listen address cannot be bound or the server fails.
-pub async fn serve(config: ResolvedConfig, addr: SocketAddr) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let local_addr = listener.local_addr().unwrap_or(addr);
-    let lang = config.lang;
-    let app = router(config);
+/// Returns an error if the HTTP server fails.
+pub async fn serve(settings: Settings, listener: tokio::net::TcpListener, gui: bool) -> Result<()> {
+    let local_addr = listener
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 0));
+    let lang = settings.lang();
+    let app = router_with_settings(settings, gui);
 
     println!(
         "{}",
@@ -82,22 +101,33 @@ pub async fn serve(config: ResolvedConfig, addr: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-/// Build the web application router for the given BMC configuration.
+/// Build the web application router for the given resolved BMC configuration.
 ///
 /// Exposed so tests (and embedders) can serve or exercise the same routes as
-/// [`serve`] without binding a TCP port.
+/// [`serve`] without binding a TCP port. Settings changes are kept in memory
+/// only; use [`router_with_settings`] for file persistence.
 #[must_use = "the router does nothing unless it is served or exercised"]
 pub fn router(config: ResolvedConfig) -> Router {
+    router_with_settings(Settings::from_resolved(config), false)
+}
+
+/// Build the web application router around mutable [`Settings`].
+#[must_use = "the router does nothing unless it is served or exercised"]
+pub fn router_with_settings(settings: Settings, gui: bool) -> Router {
     let state = AppState {
-        config: Arc::new(config),
+        settings: Arc::new(Mutex::new(settings)),
         ipmi_lock: Arc::new(Mutex::new(())),
         sdr_cache: Arc::new(Mutex::new(None)),
+        gui,
     };
     Router::new()
         .route("/", get(index))
         .route("/style.css", get(style_css))
         .route("/app.js", get(app_js))
         .route("/api/info", get(api_info))
+        .route("/api/settings", get(api_settings).post(api_settings_update))
+        .route("/api/lang", post(api_lang))
+        .route("/api/open-idrac", post(api_open_idrac))
         .route("/api/sensors", get(api_sensors))
         .route("/api/fans/all", post(api_fans_all))
         .route("/api/fans/one", post(api_fans_one))
@@ -213,8 +243,10 @@ async fn app_js() -> impl IntoResponse {
 struct InfoResponse {
     version: &'static str,
     lang: &'static str,
-    host: String,
-    idrac_url: String,
+    host: Option<String>,
+    idrac_url: Option<String>,
+    configured: bool,
+    gui: bool,
     presets: Vec<PresetInfo>,
 }
 
@@ -226,11 +258,15 @@ struct PresetInfo {
 }
 
 async fn api_info(State(state): State<AppState>) -> Json<InfoResponse> {
+    let settings = snapshot(&state);
+    let view = settings.view();
     Json(InfoResponse {
         version: env!("CARGO_PKG_VERSION"),
-        lang: state.config.lang.code(),
-        host: state.config.host.clone(),
-        idrac_url: idrac_url(&state.config.host),
+        lang: view.lang,
+        host: view.host,
+        idrac_url: settings.idrac_url(),
+        configured: view.configured,
+        gui: state.gui,
         presets: PRESETS
             .iter()
             .map(|preset| PresetInfo {
@@ -242,6 +278,100 @@ async fn api_info(State(state): State<AppState>) -> Json<InfoResponse> {
     })
 }
 
+async fn api_settings(State(state): State<AppState>) -> Json<SettingsView> {
+    let settings = snapshot(&state);
+    Json(settings.view())
+}
+
+#[derive(Deserialize)]
+struct SettingsRequest {
+    host: String,
+    username: String,
+    cipher_suite: u8,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    save_password: bool,
+}
+
+async fn api_settings_update(
+    State(state): State<AppState>,
+    payload: std::result::Result<Json<SettingsRequest>, JsonRejection>,
+) -> std::result::Result<Json<SettingsView>, ApiError> {
+    let Json(request) = payload.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    let update = SettingsUpdate {
+        host: request.host,
+        username: request.username,
+        cipher_suite: request.cipher_suite,
+        password: request.password,
+        save_password: request.save_password,
+    };
+    let view = {
+        let mut settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        settings
+            .update(&update)
+            .map_err(|err| ApiError::from_decfan(&err))?
+    };
+    // A different BMC or credential may expose a different SDR repository.
+    clear_sdr_cache(&state);
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+struct LangRequest {
+    lang: String,
+}
+
+#[derive(Serialize)]
+struct LangResponse {
+    ok: bool,
+    lang: &'static str,
+}
+
+async fn api_lang(
+    State(state): State<AppState>,
+    payload: std::result::Result<Json<LangRequest>, JsonRejection>,
+) -> std::result::Result<Json<LangResponse>, ApiError> {
+    let Json(request) = payload.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    let lang = Lang::parse(&request.lang)
+        .ok_or_else(|| ApiError::bad_request("invalid language; expected zh or en"))?;
+    let view = {
+        let mut settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        settings.set_lang(lang)
+    };
+    Ok(Json(LangResponse {
+        ok: true,
+        lang: view.lang,
+    }))
+}
+
+#[derive(Serialize)]
+struct OpenIdracResponse {
+    ok: bool,
+    url: String,
+}
+
+async fn api_open_idrac(
+    State(state): State<AppState>,
+) -> std::result::Result<Json<OpenIdracResponse>, ApiError> {
+    let settings = snapshot(&state);
+    let url = settings.idrac_url().ok_or_else(|| {
+        ApiError::bad_request("BMC host is not configured: fill it in Settings first")
+    })?;
+    let lang = settings.lang();
+    let target = url.clone();
+    tokio::task::spawn_blocking(move || crate::open::open_url(&target, lang))
+        .await
+        .map_err(|err| ApiError::internal(format!("open task failed: {err}")))??;
+    Ok(Json(OpenIdracResponse { ok: true, url }))
+}
+
 #[derive(Serialize)]
 struct SensorsResponse {
     sensors: Vec<SensorReading>,
@@ -250,12 +380,13 @@ struct SensorsResponse {
 async fn api_sensors(
     State(state): State<AppState>,
 ) -> std::result::Result<Json<SensorsResponse>, ApiError> {
+    let settings = snapshot(&state);
     let readings = tokio::task::spawn_blocking(move || -> Result<Vec<SensorReading>> {
         let _guard = state
             .ipmi_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let client = state.config.client();
+        let client = settings.client()?;
         let mut session = client.session()?;
 
         let cached = {
@@ -305,12 +436,13 @@ async fn api_fans_all(
     payload: std::result::Result<Json<AllFansRequest>, JsonRejection>,
 ) -> std::result::Result<Json<AllFansResponse>, ApiError> {
     let Json(request) = payload.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    let settings = snapshot(&state);
     let percent = tokio::task::spawn_blocking(move || -> Result<u8> {
         let _guard = state
             .ipmi_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        bmc::set_all_fans(&state.config.client(), request.percent)
+        bmc::set_all_fans(&settings.client()?, request.percent)
     })
     .await
     .map_err(|err| ApiError::internal(format!("fan task failed: {err}")))??;
@@ -335,12 +467,13 @@ async fn api_fans_one(
     payload: std::result::Result<Json<OneFanRequest>, JsonRejection>,
 ) -> std::result::Result<Json<OneFanResponse>, ApiError> {
     let Json(request) = payload.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    let settings = snapshot(&state);
     let (fan, percent) = tokio::task::spawn_blocking(move || -> Result<(u8, u8)> {
         let _guard = state
             .ipmi_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        bmc::set_single_fan(&state.config.client(), request.fan, request.percent)
+        bmc::set_single_fan(&settings.client()?, request.fan, request.percent)
     })
     .await
     .map_err(|err| ApiError::internal(format!("fan task failed: {err}")))??;
@@ -374,12 +507,13 @@ async fn api_fans_preset(
             request.preset
         ))
     })?;
+    let settings = snapshot(&state);
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _guard = state
             .ipmi_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        bmc::apply_preset(&state.config.client(), &preset)
+        bmc::apply_preset(&settings.client()?, &preset)
     })
     .await
     .map_err(|err| ApiError::internal(format!("fan task failed: {err}")))??;
@@ -398,12 +532,13 @@ struct SimpleResponse {
 async fn api_fans_auto(
     State(state): State<AppState>,
 ) -> std::result::Result<Json<SimpleResponse>, ApiError> {
+    let settings = snapshot(&state);
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _guard = state
             .ipmi_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        bmc::reset_fans_to_auto(&state.config.client())
+        bmc::reset_fans_to_auto(&settings.client()?)
     })
     .await
     .map_err(|err| ApiError::internal(format!("fan task failed: {err}")))??;
@@ -440,10 +575,10 @@ impl ApiError {
             }
             DecfanError::Auth(_) => StatusCode::UNAUTHORIZED,
             DecfanError::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            DecfanError::Ipmi(_)
-            | DecfanError::Protocol(_)
-            | DecfanError::Completion { .. }
-            | DecfanError::Io(_) => StatusCode::BAD_GATEWAY,
+            DecfanError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            DecfanError::Ipmi(_) | DecfanError::Protocol(_) | DecfanError::Completion { .. } => {
+                StatusCode::BAD_GATEWAY
+            }
         };
         Self {
             status,

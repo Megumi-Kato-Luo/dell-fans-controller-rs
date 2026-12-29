@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>decfan</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -19,6 +20,7 @@
     <div class="topbar-actions">
       <span id="hostBadge" class="badge" title="BMC host">—</span>
       <button id="openIdrac" class="btn ghost" type="button" data-i18n="openIdrac">Open iDRAC Web Console</button>
+      <button id="settingsBtn" class="btn ghost" type="button" data-i18n="settings">Settings</button>
       <button id="langToggle" class="btn ghost" type="button">中文</button>
     </div>
   </header>
@@ -96,6 +98,50 @@
     <span>decfan <span id="version"></span></span>
     <span data-i18n="footer">Use at your own risk. Fan control commands are sent directly to the BMC over the LAN.</span>
   </footer>
+
+  <div id="settingsOverlay" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head">
+        <h2 id="settingsTitle" data-i18n="settingsTitle">Connection Settings</h2>
+        <button id="settingsClose" class="btn ghost small icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+      <p id="settingsWarning" class="warning" role="alert" hidden></p>
+      <form id="settingsForm" novalidate>
+        <label class="field">
+          <span data-i18n="settingsHost">BMC Host</span>
+          <input id="setHost" name="host" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.100">
+          <small id="setHostNote" class="field-note"></small>
+        </label>
+        <label class="field">
+          <span data-i18n="settingsUser">IPMI User Name</span>
+          <input id="setUser" name="username" type="text" autocomplete="off" spellcheck="false" maxlength="16">
+          <small id="setUserNote" class="field-note"></small>
+        </label>
+        <label class="field">
+          <span data-i18n="settingsPassword">IPMI Password</span>
+          <input id="setPassword" name="password" type="password" autocomplete="new-password">
+          <small id="setPasswordNote" class="field-note"></small>
+        </label>
+        <label class="check">
+          <input id="setSavePassword" type="checkbox">
+          <span data-i18n="settingsSavePassword">Save password to config file (plain text, mode 0600 on Linux)</span>
+        </label>
+        <label class="field">
+          <span data-i18n="settingsCipher">Cipher Suite</span>
+          <select id="setCipher" name="cipher_suite">
+            <option value="3">3 — HMAC-SHA1</option>
+            <option value="17">17 — HMAC-SHA256</option>
+          </select>
+          <small id="setCipherNote" class="field-note"></small>
+        </label>
+        <p id="setConfigPath" class="hint mono"></p>
+        <div class="modal-actions">
+          <button id="settingsCancel" class="btn" type="button" data-i18n="cancel">Cancel</button>
+          <button id="settingsSave" class="btn primary" type="submit" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="alert" aria-live="polite"></div>
   <script src="/app.js"></script>

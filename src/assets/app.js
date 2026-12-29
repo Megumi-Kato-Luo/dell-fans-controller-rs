@@ -6,6 +6,27 @@
       title: "戴尔服务器风扇控制",
       subtitle: "原生 IPMI over LAN 风扇控制",
       openIdrac: "打开 iDRAC 网页",
+      settings: "设置",
+      settingsTitle: "连接设置",
+      settingsHost: "BMC 主机地址",
+      settingsUser: "IPMI 用户名",
+      settingsPassword: "IPMI 密码",
+      settingsPasswordPlaceholderSaved: "已设置密码，留空保持不变",
+      settingsPasswordPlaceholderNone: "输入 IPMI 密码",
+      settingsSavePassword: "保存密码到配置文件（明文，Linux 权限 0600）",
+      settingsCipher: "加密套件",
+      settingsConfigPath: "配置文件：{path}",
+      settingsPathMissing: "无法确定配置文件路径，设置仅在本次运行中生效。",
+      settingsPinnedEnv: "由环境变量或命令行参数固定，无法在此修改。",
+      settingsPasswordEnv: "密码由环境变量 DECFAN_PASSWORD 提供，优先级最高。",
+      settingsLoadError: "配置文件问题：{msg}",
+      settingsSaved: "设置已保存。",
+      save: "保存",
+      cancel: "取消",
+      close: "关闭",
+      notConfiguredBadge: "未配置",
+      notConfiguredTitle: "尚未配置 BMC 连接",
+      notConfiguredHint: "请点击右上角“设置”填写 BMC 主机地址、用户名和密码。",
       sensorsTitle: "传感器",
       sensorsHint: "温度、风扇、电压与电流读数，点击按钮手动刷新。",
       refresh: "立即刷新",
@@ -53,6 +74,27 @@
       title: "Dell Server Fan Control",
       subtitle: "Native IPMI over LAN fan control",
       openIdrac: "Open iDRAC Web Console",
+      settings: "Settings",
+      settingsTitle: "Connection Settings",
+      settingsHost: "BMC Host",
+      settingsUser: "IPMI User Name",
+      settingsPassword: "IPMI Password",
+      settingsPasswordPlaceholderSaved: "Password is set; leave blank to keep it",
+      settingsPasswordPlaceholderNone: "Enter IPMI password",
+      settingsSavePassword: "Save password to config file (plain text, mode 0600 on Linux)",
+      settingsCipher: "Cipher Suite",
+      settingsConfigPath: "Config file: {path}",
+      settingsPathMissing: "Config file location is unavailable; settings apply to this run only.",
+      settingsPinnedEnv: "Fixed by an environment variable or command-line flag; cannot be edited here.",
+      settingsPasswordEnv: "Password is provided by DECFAN_PASSWORD and takes precedence.",
+      settingsLoadError: "Config file problem: {msg}",
+      settingsSaved: "Settings saved.",
+      save: "Save",
+      cancel: "Cancel",
+      close: "Close",
+      notConfiguredBadge: "Not configured",
+      notConfiguredTitle: "BMC connection is not configured",
+      notConfiguredHint: "Click “Settings” in the top bar to enter the BMC host, user name and password.",
       sensorsTitle: "Sensors",
       sensorsHint: "Temperature, fan, voltage and current readings. Refresh manually with the button.",
       refresh: "Refresh Now",
@@ -101,10 +143,12 @@
   const app = {
     lang: "en",
     info: null,
+    settings: null,
     sensors: [],
     sensorState: "idle",
     sensorError: "",
     busy: false,
+    settingsBusy: false,
     allSpeed: 30,
     fanSpeeds: [20, 20, 20, 20, 20, 20],
     toastTimer: 0
@@ -166,11 +210,14 @@
   function setBusy(busy) {
     app.busy = busy;
     document.querySelectorAll("button, input[type='range']").forEach((el) => {
-      if (el.id === "langToggle") {
+      if (el.closest("#settingsOverlay") || el.id === "langToggle" || el.id === "settingsBtn") {
         return;
       }
       el.disabled = busy;
     });
+    if (!busy) {
+      renderInfo();
+    }
   }
 
   async function withBusy(action) {
@@ -194,6 +241,143 @@
       el.textContent = t(el.dataset.i18n);
     });
     $("langToggle").textContent = app.lang === "zh" ? "English" : "中文";
+    $("settingsClose").setAttribute("aria-label", t("close"));
+  }
+
+  function isConfigured() {
+    return !!(app.info && app.info.configured);
+  }
+
+  function renderInfo() {
+    const info = app.info;
+    if (!info) {
+      return;
+    }
+    const badge = $("hostBadge");
+    if (info.configured && info.host) {
+      badge.textContent = info.host;
+      badge.title = info.idrac_url || info.host;
+    } else {
+      badge.textContent = t("notConfiguredBadge");
+      badge.title = t("notConfiguredTitle");
+    }
+    $("openIdrac").disabled = app.busy || !info.idrac_url;
+    $("refreshBtn").disabled = app.busy || !info.configured;
+  }
+
+  function renderSettings(fillValues = true) {
+    const s = app.settings;
+    if (!s) {
+      return;
+    }
+    if (fillValues) {
+      $("setHost").value = s.host || "";
+      $("setUser").value = s.username || "";
+      $("setCipher").value = String(s.cipher_suite || 3);
+    }
+    $("setHost").disabled = !!s.host_pinned;
+    $("setHostNote").textContent = s.host_pinned ? t("settingsPinnedEnv") : "";
+
+    $("setUser").disabled = !!s.username_pinned;
+    $("setUserNote").textContent = s.username_pinned ? t("settingsPinnedEnv") : "";
+
+    $("setCipher").disabled = !!s.cipher_suite_pinned;
+    $("setCipherNote").textContent = s.cipher_suite_pinned ? t("settingsPinnedEnv") : "";
+
+    const pw = $("setPassword");
+    pw.disabled = !!s.password_from_env;
+    pw.placeholder = s.has_password
+      ? t("settingsPasswordPlaceholderSaved")
+      : t("settingsPasswordPlaceholderNone");
+    $("setSavePassword").checked = !!s.password_saved;
+    $("setSavePassword").disabled = !!s.password_from_env;
+    $("setPasswordNote").textContent = s.password_from_env ? t("settingsPasswordEnv") : "";
+
+    $("setConfigPath").textContent = s.config_path
+      ? t("settingsConfigPath", { path: s.config_path })
+      : t("settingsPathMissing");
+
+    const warning = $("settingsWarning");
+    if (s.load_error) {
+      warning.textContent = t("settingsLoadError", { msg: s.load_error });
+      warning.hidden = false;
+    } else {
+      warning.textContent = "";
+      warning.hidden = true;
+    }
+    $("settingsSave").disabled = app.settingsBusy;
+  }
+
+  async function openSettings() {
+    try {
+      app.settings = await api("/api/settings");
+    } catch (err) {
+      showToast(t("errorPrefix") + (err && err.message ? err.message : String(err)), "error");
+      return;
+    }
+    $("setPassword").value = "";
+    renderSettings();
+    $("settingsOverlay").hidden = false;
+    const focusTarget = app.settings.host_pinned ? $("setUser") : $("setHost");
+    if (focusTarget && !focusTarget.disabled) {
+      window.setTimeout(() => focusTarget.focus(), 0);
+    }
+  }
+
+  function closeSettings() {
+    $("settingsOverlay").hidden = true;
+    $("setPassword").value = "";
+  }
+
+  async function saveSettings(event) {
+    if (event) {
+      event.preventDefault();
+    }
+    if (app.settingsBusy) {
+      return;
+    }
+    const body = {
+      host: $("setHost").value.trim(),
+      username: $("setUser").value.trim(),
+      cipher_suite: Number($("setCipher").value),
+      save_password: $("setSavePassword").checked
+    };
+    const password = $("setPassword").value;
+    if (password) {
+      body.password = password;
+    }
+    app.settingsBusy = true;
+    $("settingsSave").disabled = true;
+    try {
+      app.settings = await api("/api/settings", { method: "POST", body });
+      closeSettings();
+      showToast(t("settingsSaved"), "ok");
+      await loadInfo();
+      if (app.info && app.info.configured) {
+        await refreshSensors(false);
+      } else {
+        app.sensors = [];
+        app.sensorState = "unconfigured";
+        renderSensors();
+      }
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err);
+      const warning = $("settingsWarning");
+      warning.textContent = `${t("errorPrefix")}${message}`;
+      warning.hidden = false;
+      showToast(t("errorPrefix") + message, "error");
+    } finally {
+      app.settingsBusy = false;
+      $("settingsSave").disabled = false;
+    }
+  }
+
+  async function loadInfo() {
+    const info = await api("/api/info");
+    app.info = info;
+    app.lang = info.lang === "zh" ? "zh" : "en";
+    renderAll();
+    return info;
   }
 
   function renderPresets() {
@@ -206,7 +390,7 @@
       const button = document.createElement("button");
       button.type = "button";
       button.className = "btn preset-btn";
-      button.disabled = app.busy;
+      button.disabled = app.busy || !isConfigured();
 
       const title = document.createElement("strong");
       title.textContent = presetName(preset);
@@ -239,7 +423,7 @@
       range.max = "100";
       range.step = "1";
       range.value = String(speed);
-      range.disabled = app.busy;
+      range.disabled = app.busy || !isConfigured();
 
       const output = document.createElement("span");
       output.className = "speed-value";
@@ -255,7 +439,7 @@
       apply.type = "button";
       apply.className = "btn primary small";
       apply.textContent = t("setFan");
-      apply.disabled = app.busy;
+      apply.disabled = app.busy || !isConfigured();
       apply.addEventListener("click", () => setOneFan(index, app.fanSpeeds[index]));
 
       row.append(label, range, output, apply);
@@ -270,12 +454,18 @@
 
     if (app.sensorState === "loading") {
       hint.textContent = t("loadingSensors");
+    } else if (app.sensorState === "unconfigured") {
+      hint.textContent = t("notConfiguredHint");
+      hint.classList.add("notice");
     } else if (app.sensorState === "error") {
       hint.textContent = `${t("errorPrefix")}${app.sensorError}`;
     } else if (app.sensorState === "ok" && app.sensors.length === 0) {
       hint.textContent = t("emptySensors");
     } else {
       hint.textContent = "";
+    }
+    if (app.sensorState !== "unconfigured") {
+      hint.classList.remove("notice");
     }
 
     for (const sensor of app.sensors) {
@@ -333,16 +523,26 @@
 
   function renderAll() {
     renderStaticText();
+    renderInfo();
     renderPresets();
     renderFans();
     renderSensors();
     const allRange = $("allSpeed");
+    const locked = app.busy || !isConfigured();
     allRange.value = String(app.allSpeed);
-    allRange.disabled = app.busy;
+    allRange.disabled = locked;
+    $("setAllBtn").disabled = locked;
+    $("resetAutoBtn").disabled = locked;
     $("allSpeedOut").textContent = `${app.allSpeed}%`;
   }
 
   async function refreshSensors(announce) {
+    if (app.info && !app.info.configured) {
+      app.sensorState = "unconfigured";
+      app.sensorError = "";
+      renderSensors();
+      return;
+    }
     await withBusy(async () => {
       app.sensorState = "loading";
       app.sensorError = "";
@@ -404,19 +604,50 @@
   }
 
   function bindStaticEvents() {
-    $("langToggle").addEventListener("click", () => {
-      app.lang = app.lang === "zh" ? "en" : "zh";
+    $("langToggle").addEventListener("click", async () => {
+      const next = app.lang === "zh" ? "en" : "zh";
+      try {
+        const data = await api("/api/lang", { method: "POST", body: { lang: next } });
+        app.lang = data.lang === "zh" ? "zh" : "en";
+      } catch (_err) {
+        app.lang = next;
+      }
+      hideToast();
       renderAll();
-      if (app.sensorState === "error" && app.sensorError) {
-        $("sensorState").textContent = `${t("errorPrefix")}${app.sensorError}`;
+      if (app.settings && !$("settingsOverlay").hidden) {
+        renderSettings(false);
       }
     });
 
     $("refreshBtn").addEventListener("click", () => refreshSensors(true));
 
-    $("openIdrac").addEventListener("click", () => {
-      if (app.info && app.info.idrac_url) {
+    $("openIdrac").addEventListener("click", async () => {
+      if (!app.info || !app.info.idrac_url) {
+        return;
+      }
+      if (app.info.gui) {
+        try {
+          await api("/api/open-idrac", { method: "POST" });
+        } catch (err) {
+          showToast(t("errorPrefix") + (err && err.message ? err.message : String(err)), "error");
+        }
+      } else {
         window.open(app.info.idrac_url, "_blank", "noopener,noreferrer");
+      }
+    });
+
+    $("settingsBtn").addEventListener("click", openSettings);
+    $("settingsClose").addEventListener("click", closeSettings);
+    $("settingsCancel").addEventListener("click", closeSettings);
+    $("settingsForm").addEventListener("submit", saveSettings);
+    $("settingsOverlay").addEventListener("mousedown", (event) => {
+      if (event.target === $("settingsOverlay")) {
+        closeSettings();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !$("settingsOverlay").hidden) {
+        closeSettings();
       }
     });
 
@@ -429,16 +660,23 @@
     $("resetAutoBtn").addEventListener("click", resetAuto);
   }
 
+  function hideToast() {
+    window.clearTimeout(app.toastTimer);
+    $("toast").className = "toast";
+  }
+
   async function init() {
     bindStaticEvents();
     try {
-      const info = await api("/api/info");
-      app.info = info;
-      app.lang = info.lang === "zh" ? "zh" : "en";
-      $("hostBadge").textContent = info.host;
-      $("hostBadge").title = info.idrac_url;
+      const info = await loadInfo();
       $("version").textContent = `v${info.version}`;
-      renderAll();
+      if (!info.configured) {
+        app.sensors = [];
+        app.sensorState = "unconfigured";
+        renderSensors();
+        await openSettings();
+        return;
+      }
       await refreshSensors(false);
     } catch (err) {
       app.sensorState = "error";

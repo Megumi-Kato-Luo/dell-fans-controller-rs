@@ -23,7 +23,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use decfan::bmc;
-use decfan::config::ResolvedConfig;
+use decfan::config::{Overrides, ResolvedConfig, Settings};
 use decfan::error::DecfanError;
 use decfan::i18n::Lang;
 use decfan::ipmi::crypto::{constant_time_eq, decrypt_payload, encrypt_payload, hmac_digest};
@@ -1387,6 +1387,239 @@ async fn web_ui_serves_assets_and_enforces_host_origin_checks() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn web_settings_api_manages_config_and_hides_password() {
+    let mock = MockBmc::with_defaults(CipherSuite::Suite3);
+    let dir = std::env::temp_dir().join(format!("decfan-web-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("config.toml");
+    let settings = Settings::load_from(&path, &Overrides::default(), mock.port()).unwrap();
+    let app = decfan::web::router_with_settings(settings, true);
+    let host = "127.0.0.1:41234";
+    let origin = "http://127.0.0.1:41234";
+
+    // Unconfigured state is visible but contains no secret fields.
+    let response = app
+        .clone()
+        .oneshot(get_request("/api/settings", host))
+        .await
+        .expect("GET settings");
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["configured"], false);
+    assert_eq!(json["has_password"], false);
+    assert_eq!(json["password_saved"], false);
+    assert_eq!(json["host"], serde_json::Value::Null);
+    assert!(json.get("password").is_none());
+
+    let response = app
+        .clone()
+        .oneshot(get_request("/api/info", host))
+        .await
+        .expect("GET info");
+    let info = body_json(response).await;
+    assert_eq!(info["configured"], false);
+    assert_eq!(info["gui"], true);
+    assert_eq!(info["host"], serde_json::Value::Null);
+
+    // BMC endpoints fail cleanly before a host is configured.
+    let response = app
+        .clone()
+        .oneshot(get_request("/api/sensors", host))
+        .await
+        .expect("GET sensors unconfigured");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(response).await;
+    assert_eq!(json["kind"], "config");
+    assert_eq!(mock.lock().open_sessions, 0);
+
+    let response = app
+        .clone()
+        .oneshot(post_json_request(
+            "/api/fans/all",
+            host,
+            Some(origin),
+            r#"{"percent":40}"#,
+        ))
+        .await
+        .expect("POST fans unconfigured");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        mock.fan_commands().is_empty(),
+        "unconfigured settings must not send fan commands"
+    );
+
+    // Settings changes still require the same-origin check.
+    let update = r#"{"host":"127.0.0.1","username":"root","cipher_suite":3,"password":"calvin","save_password":false}"#;
+    let response = app
+        .clone()
+        .oneshot(post_json_request("/api/settings", host, None, update))
+        .await
+        .expect("POST settings no origin");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Session-only password: kept in memory, absent from disk and responses.
+    let response = app
+        .clone()
+        .oneshot(post_json_request(
+            "/api/settings",
+            host,
+            Some(origin),
+            update,
+        ))
+        .await
+        .expect("POST settings");
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["configured"], true);
+    assert_eq!(json["host"], "127.0.0.1");
+    assert_eq!(json["username"], "root");
+    assert_eq!(json["has_password"], true);
+    assert_eq!(json["password_saved"], false);
+    // The initial language follows the system locale; only its shape is fixed.
+    assert!(matches!(json["lang"].as_str(), Some("zh" | "en")));
+    assert!(json.get("password").is_none());
+    assert!(!json.to_string().contains("calvin"));
+    let saved_text = std::fs::read_to_string(&path).unwrap();
+    assert!(saved_text.contains("host = \"127.0.0.1\""));
+    assert!(!saved_text.contains("calvin"));
+    assert!(!saved_text.contains("password"));
+
+    // The in-memory password is now used for real BMC traffic.
+    let response = app
+        .clone()
+        .oneshot(get_request("/api/sensors", host))
+        .await
+        .expect("GET sensors configured");
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["sensors"].as_array().unwrap().len(), 7);
+
+    // Confirming "save" without retyping stores the session password.
+    let save = r#"{"host":"127.0.0.1","username":"root","cipher_suite":17,"password":"","save_password":true}"#;
+    let response = app
+        .clone()
+        .oneshot(post_json_request("/api/settings", host, Some(origin), save))
+        .await
+        .expect("POST settings save");
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["has_password"], true);
+    assert_eq!(json["password_saved"], true);
+    assert_eq!(json["cipher_suite"], 17);
+    assert!(!json.to_string().contains("calvin"));
+    let saved_text = std::fs::read_to_string(&path).unwrap();
+    assert!(saved_text.contains("calvin"));
+    assert!(saved_text.contains("cipher_suite = 17"));
+
+    // Invalid input is rejected without changing the file.
+    let response = app
+        .clone()
+        .oneshot(post_json_request(
+            "/api/settings",
+            host,
+            Some(origin),
+            r#"{"host":"127.0.0.1","username":"root","cipher_suite":99,"password":"x","save_password":true}"#,
+        ))
+        .await
+        .expect("POST settings invalid");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(response).await;
+    assert_eq!(json["kind"], "invalid_input");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        saved_text,
+        "invalid update must not rewrite the config file"
+    );
+
+    // A blank password with "save" unchecked keeps working for this session
+    // but removes the saved copy from disk.
+    let unsave = r#"{"host":"127.0.0.1","username":"root","cipher_suite":3,"save_password":false}"#;
+    let response = app
+        .clone()
+        .oneshot(post_json_request(
+            "/api/settings",
+            host,
+            Some(origin),
+            unsave,
+        ))
+        .await
+        .expect("POST settings uncheck save");
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = body_json(response).await;
+    assert_eq!(json["has_password"], true);
+    assert_eq!(json["password_saved"], false);
+    assert_eq!(json["configured"], true);
+    let saved_text = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved_text.contains("calvin"));
+    assert!(!saved_text.contains("password"));
+    let response = app
+        .clone()
+        .oneshot(get_request("/api/sensors", host))
+        .await
+        .expect("GET sensors with session-only password");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // A fresh process loading the same file has no password and is
+    // unconfigured again, even though the host and user were saved.
+    let reloaded = Settings::load_from(&path, &Overrides::default(), mock.port()).unwrap();
+    assert!(!reloaded.view().has_password);
+    assert!(!reloaded.view().configured);
+    let app2 = decfan::web::router_with_settings(reloaded, false);
+    let response = app2
+        .clone()
+        .oneshot(get_request("/api/settings", host))
+        .await
+        .expect("GET settings after reload");
+    let json = body_json(response).await;
+    assert_eq!(json["host"], "127.0.0.1");
+    assert_eq!(json["has_password"], false);
+    assert_eq!(json["configured"], false);
+    let response = app2
+        .clone()
+        .oneshot(get_request("/api/sensors", host))
+        .await
+        .expect("GET sensors after reload");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(response).await;
+    assert_eq!(json["kind"], "config");
+
+    // Language changes are exposed through /api/info and persisted.
+    for lang in ["en", "zh"] {
+        let body = format!(r#"{{"lang":"{lang}"}}"#);
+        let response = app
+            .clone()
+            .oneshot(post_json_request("/api/lang", host, Some(origin), &body))
+            .await
+            .expect("POST lang");
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(json["lang"], lang);
+        let saved_text = std::fs::read_to_string(&path).unwrap();
+        assert!(saved_text.contains(&format!("lang = \"{lang}\"")));
+        let response = app
+            .clone()
+            .oneshot(get_request("/api/info", host))
+            .await
+            .expect("GET info lang");
+        let info = body_json(response).await;
+        assert_eq!(info["lang"], lang);
+    }
+    let response = app
+        .clone()
+        .oneshot(post_json_request(
+            "/api/lang",
+            host,
+            Some(origin),
+            r#"{"lang":"fr"}"#,
+        ))
+        .await
+        .expect("POST lang invalid");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
